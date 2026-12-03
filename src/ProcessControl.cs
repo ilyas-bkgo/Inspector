@@ -6,6 +6,7 @@ namespace Inspector;
 
 internal static class ProcessControl
 {
+    // Only enable Stop for an identified process other than Inspector or a reserved system PID.
     public static bool CanStop(PortRow? row) =>
         row is { Pid: > 4, Created: not null } && row.Pid != Environment.ProcessId;
 
@@ -19,8 +20,10 @@ internal static class ProcessControl
             !GetProcessTimes(handle, out long created, out _, out _, out _))
             throw new Win32Exception();
 
+        // Windows can reuse a PID, so compare its creation time with the displayed snapshot.
         if (DateTime.FromFileTimeUtc(created).Ticks != row.Created)
             throw new InvalidOperationException("The process changed since the last refresh.");
+        // Ask Windows whether this process is critical before trying to terminate it.
         if (!IsProcessCritical(handle, out bool critical))
             throw new Win32Exception();
         if (critical)
@@ -29,6 +32,7 @@ internal static class ProcessControl
             throw new Win32Exception();
     }
 
+    // Call the Windows process APIs directly so every check uses the same open handle.
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(uint access,
         [MarshalAs(UnmanagedType.Bool)] bool inherit, int pid);

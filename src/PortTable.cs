@@ -6,17 +6,20 @@ using System.Runtime.InteropServices;
 
 namespace Inspector;
 
+// A row combines a local socket with the process identity used by the interface.
 internal sealed record PortRow(string Protocol, string Address, int Port, string Remote,
     string State, int Pid, string Name, long? Created);
 
 internal static class PortTable
 {
+    // Windows reports TCP states as integers. The array index is the native state code.
     private static readonly string[] States =
     [
         "Unknown", "Closed", "Listen", "SYN sent", "SYN received", "Established",
         "FIN wait 1", "FIN wait 2", "Close wait", "Closing", "Last ACK", "Time wait", "Delete TCB"
     ];
 
+    // Request socket tables that include the owning process ID.
     [DllImport("iphlpapi.dll")]
     private static extern uint GetExtendedTcpTable([Out] byte[]? buffer, ref int size,
         [MarshalAs(UnmanagedType.Bool)] bool sort, int family, int tableClass, uint reserved);
@@ -42,10 +45,12 @@ internal static class PortTable
         }
 
         var rows = new List<PortRow>();
+        // Windows returns separate tables for each protocol and address family.
         foreach (bool tcp in new[] { true, false })
         foreach (bool ipv6 in new[] { false, true })
         {
             byte[] table = ReadNative(tcp, ipv6);
+            // Each table starts with a row count, followed by fixed-size native rows.
             int stride = (tcp, ipv6) switch { (true, true) => 56, (true, false) => 24, (false, true) => 28, _ => 12 };
             int count = Integer(table, 0);
             if (count < 0 || count > (table.Length - 4) / stride)
@@ -54,6 +59,7 @@ internal static class PortTable
             for (int i = 0; i < count; i++)
             {
                 var row = table.AsSpan(4 + i * stride, stride);
+                // Field offsets differ between the four native row layouts.
                 int pid = Integer(row, stride - 4);
                 int offset = tcp && !ipv6 ? 4 : 0;
                 int state = tcp ? Integer(row, ipv6 ? 48 : 0) : 0;
@@ -69,6 +75,7 @@ internal static class PortTable
             .ThenBy(row => row.Address).ThenBy(row => row.Pid).ToArray();
     }
 
+    // Ask Windows for the required buffer size and retry if the table grows while reading it.
     private static byte[] ReadNative(bool tcp, bool ipv6)
     {
         const uint insufficientBuffer = 122;
@@ -89,9 +96,11 @@ internal static class PortTable
     private static int Integer(ReadOnlySpan<byte> row, int offset) =>
         BinaryPrimitives.ReadInt32LittleEndian(row[offset..]);
 
+    // Windows stores ports in network byte order, even though other fields use little-endian.
     private static int Port(ReadOnlySpan<byte> row, int offset) =>
         BinaryPrimitives.ReadUInt16BigEndian(row[offset..]);
 
+    // IPv6 includes a scope ID for addresses tied to a particular network interface.
     private static string Address(ReadOnlySpan<byte> row, int offset, bool ipv6) =>
         ipv6 ? new IPAddress(row.Slice(offset, 16), (uint)Integer(row, offset + 16)).ToString()
              : new IPAddress(row.Slice(offset, 4)).ToString();

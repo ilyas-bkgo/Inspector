@@ -4,6 +4,7 @@ namespace Inspector;
 
 internal sealed class InspectorWindow : Form
 {
+    // Keep references to controls that refresh, filtering, and selection update.
     private readonly TextBox search = new() { Width = 272, PlaceholderText = "Port, process, PID or address", AccessibleName = "Search ports" };
     private readonly ComboBox filter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 168, AccessibleName = "Endpoint filter" };
     private readonly Button refresh = new() { Text = "Refresh (F5)", AutoSize = true };
@@ -19,6 +20,7 @@ internal sealed class InspectorWindow : Form
         AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
         BackgroundColor = SystemColors.Window, BorderStyle = BorderStyle.FixedSingle
     };
+    // Store the full snapshot so searching does not need another Windows API call.
     private PortRow[] rows = [];
     private bool loading;
     private string? message;
@@ -34,6 +36,7 @@ internal sealed class InspectorWindow : Form
         Font = new Font("Segoe UI", 10F);
         KeyPreview = true;
 
+        // Put search and filtering above the grid and actions beside the selected endpoint.
         filter.Items.AddRange(["Listening & bound", "All endpoints", "TCP listeners", "UDP"]);
         filter.SelectedIndex = 0;
         var header = CreateHeader();
@@ -90,6 +93,7 @@ internal sealed class InspectorWindow : Form
         ApplyPalette(selectionBar, footer);
         UpdateButtons();
 
+        // Connect controls and keyboard shortcuts to the shared handlers.
         search.TextChanged += (_, _) => Render();
         filter.SelectedIndexChanged += (_, _) => Render();
         grid.SelectionChanged += (_, _) => UpdateButtons();
@@ -117,6 +121,7 @@ internal sealed class InspectorWindow : Form
         };
     }
 
+    // Build the title and introductory text separately from the interactive controls.
     private static Control CreateHeader()
     {
         var header = new TableLayoutPanel
@@ -138,6 +143,7 @@ internal sealed class InspectorWindow : Form
         return header;
     }
 
+    // Set column order, spacing, and types. Numeric types keep ports and PIDs sorted numerically.
     private void ConfigureGrid()
     {
         grid.AccessibleName = "Local network endpoints";
@@ -187,6 +193,7 @@ internal sealed class InspectorWindow : Form
         };
     }
 
+    // Keep the native control colors when Windows High Contrast is active.
     private void ApplyPalette(Control selectionBar, StatusStrip footer)
     {
         foreach (Button button in new[] { refresh, copy, stop })
@@ -222,6 +229,7 @@ internal sealed class InspectorWindow : Form
         button.ForeColor = foreground;
     }
 
+    // Read the tables off the UI thread and prevent overlapping refreshes.
     private async Task RefreshPorts(string? success = null)
     {
         if (loading) return;
@@ -246,6 +254,7 @@ internal sealed class InspectorWindow : Form
         }
     }
 
+    // Filter the cached snapshot and restore the previous sort and selection when possible.
     private void Render()
     {
         PortRow? previous = Selected;
@@ -269,6 +278,7 @@ internal sealed class InspectorWindow : Form
                 !row.Address.Contains(query, comparison) && !row.Remote.Contains(query, comparison) &&
                 query != row.Port.ToString() && query != row.Pid.ToString()) continue;
 
+            // Keep the original row with the displayed cells, including its process creation time.
             int index = grid.Rows.Add(row.Port, row.Protocol, row.Name, row.Pid, row.Address, row.Remote, row.State);
             var entry = grid.Rows[index];
             entry.Tag = row;
@@ -285,6 +295,7 @@ internal sealed class InspectorWindow : Form
         UpdateButtons();
     }
 
+    // Derive available actions from the current selection and refresh state.
     private void UpdateButtons()
     {
         refresh.Enabled = !loading;
@@ -296,6 +307,7 @@ internal sealed class InspectorWindow : Form
             : $"{row.Name}  ·  PID {row.Pid}  ·  {row.Protocol} port {row.Port}";
     }
 
+    // Bracket IPv6 addresses so the copied endpoint separates the address from the port.
     private void CopySelected()
     {
         if (Selected is not { } row) return;
@@ -311,6 +323,7 @@ internal sealed class InspectorWindow : Form
         }
     }
 
+    // Ask for confirmation before ending the whole process, then refresh the endpoint list.
     private async Task StopSelected()
     {
         if (loading || Selected is not { } row || !ProcessControl.CanStop(row)) return;
