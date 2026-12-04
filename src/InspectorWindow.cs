@@ -6,7 +6,8 @@ internal sealed class InspectorWindow : Form
 {
     // Keep references to controls that refresh, filtering, and selection update.
     private readonly TextBox search = new() { Width = 272, PlaceholderText = "Port, process, PID or address", AccessibleName = "Search ports" };
-    private readonly ComboBox filter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 168, AccessibleName = "Endpoint filter" };
+    private readonly Label[] totals = new Label[4];
+    private int endpointFilter;
     private readonly Button refresh = new() { Text = "Refresh (F5)", AutoSize = true };
     private readonly Label selection = new() { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Button copy = new() { Text = "Copy endpoint", AutoSize = true, Enabled = false };
@@ -31,24 +32,23 @@ internal sealed class InspectorWindow : Form
         Text = "Inspector";
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new(1080, 660);
-        MinimumSize = new(820, 420);
-        Font = new Font("Segoe UI", 10F);
+        ClientSize = new(1200, 740);
+        MinimumSize = new(960, 540);
+        Font = new Font("Bahnschrift", 10F);
         KeyPreview = true;
 
-        // Put search and filtering above the grid and actions beside the selected endpoint.
-        filter.Items.AddRange(["Listening & bound", "All endpoints", "TCP listeners", "UDP"]);
-        filter.SelectedIndex = 0;
+        // Place filters in the sidebar, search above the grid, and actions beside the selection.
+        var sidebar = CreateSidebar();
         var header = CreateHeader();
+        var summary = CreateSummary();
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = true, Margin = new Padding(0, 14, 0, 12)
+            WrapContents = true, Margin = new Padding(0, 12, 0, 10)
         };
         search.Margin = new Padding(0, 5, 12, 5);
-        filter.Margin = new Padding(0, 5, 12, 5);
         refresh.Margin = new Padding(0, 0, 0, 0);
-        toolbar.Controls.AddRange([search, filter, refresh]);
+        toolbar.Controls.AddRange([search, refresh]);
 
         var actions = new FlowLayoutPanel
         {
@@ -73,9 +73,11 @@ internal sealed class InspectorWindow : Form
         footer.Items.Add(status);
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(22, 18, 22, 10)
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(20, 18, 20, 10),
+            Margin = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -83,11 +85,19 @@ internal sealed class InspectorWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Margin = Padding.Empty;
         layout.Controls.Add(header, 0, 0);
-        layout.Controls.Add(toolbar, 0, 1);
-        layout.Controls.Add(grid, 0, 2);
-        layout.Controls.Add(selectionBar, 0, 3);
-        layout.Controls.Add(footer, 0, 4);
-        Controls.Add(layout);
+        layout.Controls.Add(summary, 0, 1);
+        layout.Controls.Add(toolbar, 0, 2);
+        layout.Controls.Add(grid, 0, 3);
+        layout.Controls.Add(selectionBar, 0, 4);
+        layout.Controls.Add(footer, 0, 5);
+
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 174));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        shell.Controls.Add(sidebar, 0, 0);
+        shell.Controls.Add(layout, 1, 0);
+        Controls.Add(shell);
 
         ConfigureGrid();
         ApplyPalette(selectionBar, footer);
@@ -95,7 +105,6 @@ internal sealed class InspectorWindow : Form
 
         // Connect controls and keyboard shortcuts to the shared handlers.
         search.TextChanged += (_, _) => Render();
-        filter.SelectedIndexChanged += (_, _) => Render();
         grid.SelectionChanged += (_, _) => UpdateButtons();
         refresh.Click += async (_, _) => await RefreshPorts();
         stop.Click += async (_, _) => await StopSelected();
@@ -122,15 +131,17 @@ internal sealed class InspectorWindow : Form
     }
 
     // Build the title and introductory text separately from the interactive controls.
-    private static Control CreateHeader()
+    private Control CreateHeader()
     {
         var header = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 2,
+            Margin = new Padding(0, 0, 0, 12), Padding = new Padding(14, 10, 14, 12),
+            BackColor = SystemInformation.HighContrast ? SystemColors.Control : Color.FromArgb(35, 40, 45)
         };
         var title = new Label
         {
-            Text = "Port inspector", AutoSize = true, Font = new Font("Segoe UI", 24F, FontStyle.Bold),
+            Text = "Local ports", AutoSize = true, Font = new Font(Font.FontFamily, 24F, FontStyle.Bold),
             Margin = Padding.Empty
         };
         var subtitle = new Label
@@ -141,6 +152,104 @@ internal sealed class InspectorWindow : Form
         header.Controls.Add(title, 0, 0);
         header.Controls.Add(subtitle, 0, 1);
         return header;
+    }
+
+    // Keep endpoint filters visible beside the table, with native radio-button keyboard behavior.
+    private Control CreateSidebar()
+    {
+        bool highContrast = SystemInformation.HighContrast;
+        var sidebar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            Padding = new Padding(12, 20, 12, 12), Margin = Padding.Empty,
+            BackColor = highContrast ? SystemColors.Control : Color.FromArgb(39, 43, 48)
+        };
+        sidebar.Controls.Add(new Label
+        {
+            Text = "Inspector", AutoSize = true, Font = new Font(Font.FontFamily, 17F, FontStyle.Bold),
+            Margin = new Padding(8, 0, 0, 20)
+        });
+        sidebar.Controls.Add(new Label
+        {
+            Text = "Endpoint views", AutoSize = true, Margin = new Padding(8, 0, 0, 8)
+        });
+
+        string[] names = ["Listening & bound", "All endpoints", "TCP listeners", "UDP endpoints"];
+        for (int i = 0; i < names.Length; i++)
+        {
+            int view = i;
+            var option = new RadioButton
+            {
+                Appearance = Appearance.Button, Text = names[i], Width = 148, Height = 35,
+                TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0),
+                Margin = new Padding(0, 0, 0, 4), Checked = i == 0
+            };
+            if (!highContrast)
+            {
+                option.FlatStyle = FlatStyle.Flat;
+                option.FlatAppearance.BorderSize = 0;
+                option.FlatAppearance.CheckedBackColor = Color.FromArgb(67, 82, 87);
+                option.FlatAppearance.MouseOverBackColor = Color.FromArgb(55, 64, 71);
+            }
+            option.CheckedChanged += (_, _) =>
+            {
+                if (!option.Checked) return;
+                endpointFilter = view;
+                Render();
+            };
+            sidebar.Controls.Add(option);
+        }
+        return sidebar;
+    }
+
+    // Summarize the full snapshot independently of the current search and filter.
+    private Control CreateSummary()
+    {
+        string[] names = ["All endpoints", "TCP listeners", "UDP endpoints", "Processes"];
+        Color[] colors =
+        [
+            Color.FromArgb(209, 224, 244), Color.FromArgb(211, 233, 218),
+            Color.FromArgb(250, 234, 184), Color.FromArgb(228, 215, 244)
+        ];
+        var summary = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = names.Length, RowCount = 1, AutoSize = true,
+            Margin = Padding.Empty
+        };
+        summary.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        for (int i = 0; i < names.Length; i++)
+        {
+            summary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+            var card = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 2,
+                Margin = new Padding(0, 0, i == names.Length - 1 ? 0 : 8, 0),
+                Padding = new Padding(10, 6, 10, 7),
+                BackColor = SystemInformation.HighContrast ? SystemColors.Control : colors[i],
+                ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : Color.FromArgb(23, 32, 38)
+            };
+            totals[i] = new Label
+            {
+                Text = "—", AutoSize = true, AccessibleName = names[i],
+                Font = new Font(Font.FontFamily, 21F, FontStyle.Bold), Margin = Padding.Empty
+            };
+            card.Controls.Add(totals[i], 0, 0);
+            card.Controls.Add(new Label { Text = names[i], AutoSize = true, Margin = Padding.Empty }, 0, 1);
+            summary.Controls.Add(card, i, 0);
+        }
+        return summary;
+    }
+
+    private void UpdateSummary(bool available)
+    {
+        int[] counts =
+        [
+            rows.Length, rows.Count(row => row.State == "Listen"), rows.Count(row => row.Protocol == "UDP"),
+            rows.Where(row => row.Pid > 0).Select(row => row.Pid).Distinct().Count()
+        ];
+        for (int i = 0; i < totals.Length; i++)
+            totals[i].Text = available ? counts[i].ToString("N0") : "—";
     }
 
     // Set column order, spacing, and types. Numeric types keep ports and PIDs sorted numerically.
@@ -180,8 +289,8 @@ internal sealed class InspectorWindow : Form
             {
                 style.ForeColor = e.Value switch
                 {
-                    "Listen" => Color.FromArgb(0, 98, 73),
-                    "Bound" => Color.FromArgb(24, 80, 143),
+                    "Listen" => Color.FromArgb(174, 233, 199),
+                    "Bound" => Color.FromArgb(182, 216, 255),
                     _ => ForeColor
                 };
             }
@@ -201,24 +310,28 @@ internal sealed class InspectorWindow : Form
 
         if (SystemInformation.HighContrast) return;
 
-        BackColor = Color.FromArgb(241, 246, 245);
-        ForeColor = Color.FromArgb(23, 42, 50);
-        selectionBar.BackColor = Color.FromArgb(228, 239, 236);
+        BackColor = Color.FromArgb(23, 26, 30);
+        ForeColor = Color.FromArgb(239, 242, 247);
+        selectionBar.BackColor = Color.FromArgb(39, 43, 48);
+        search.BackColor = Color.FromArgb(35, 40, 45);
+        search.ForeColor = ForeColor;
         footer.BackColor = BackColor;
-        status.ForeColor = Color.FromArgb(52, 77, 84);
+        status.ForeColor = Color.FromArgb(179, 192, 205);
         grid.EnableHeadersVisualStyles = false;
-        grid.GridColor = Color.FromArgb(218, 230, 227);
+        grid.GridColor = Color.FromArgb(58, 66, 74);
+        grid.BackgroundColor = Color.FromArgb(29, 33, 38);
+        grid.DefaultCellStyle.BackColor = grid.BackgroundColor;
         grid.DefaultCellStyle.ForeColor = ForeColor;
-        grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(202, 231, 222);
+        grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(52, 80, 92);
         grid.DefaultCellStyle.SelectionForeColor = ForeColor;
-        grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(247, 250, 249);
-        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(28, 53, 62);
+        grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(35, 40, 45);
+        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(44, 51, 59);
         grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
         grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = grid.ColumnHeadersDefaultCellStyle.BackColor;
         grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = Color.White;
-        StyleButton(refresh, Color.FromArgb(0, 91, 72), Color.White);
-        StyleButton(copy, Color.White, ForeColor);
-        StyleButton(stop, Color.FromArgb(255, 240, 237), Color.FromArgb(130, 36, 30));
+        StyleButton(refresh, Color.FromArgb(211, 233, 218), Color.FromArgb(23, 43, 34));
+        StyleButton(copy, Color.FromArgb(52, 60, 69), ForeColor);
+        StyleButton(stop, Color.FromArgb(80, 42, 47), Color.FromArgb(255, 216, 218));
     }
 
     private static void StyleButton(Button button, Color background, Color foreground)
@@ -241,10 +354,12 @@ internal sealed class InspectorWindow : Form
         {
             rows = await Task.Run(PortTable.Read);
             message = success;
+            UpdateSummary(available: true);
         }
         catch (Exception ex) when (ex is Win32Exception or IOException)
         {
             rows = [];
+            UpdateSummary(available: false);
             message = $"Refresh failed. {ex.Message}";
         }
         finally
@@ -266,7 +381,7 @@ internal sealed class InspectorWindow : Form
         DataGridViewRow? match = null;
         foreach (PortRow row in rows)
         {
-            bool included = filter.SelectedIndex switch
+            bool included = endpointFilter switch
             {
                 0 => row.State is "Listen" or "Bound",
                 2 => row.State == "Listen",
